@@ -1,0 +1,101 @@
+# ISO 14224 — Equipment class: Rotating Machinery
+# V1 fully populated class; the plugin interface is the .yaml schema.
+# Adding a second class = adding a new .yaml file here.
+
+name: rotating_equipment
+iso_14224_category: "Rotating Machinery"
+description: >
+  Any asset whose primary operating mechanism involves rotation of a shaft:
+  motors, pumps, fans, compressors, gearboxes, conveyors.
+sub_classes:
+  - motor
+  - pump
+  - fan
+  - compressor
+  - gearbox
+  - conveyor
+
+components:
+  - name: bearing
+    failure_modes:
+      - name: bearing_outer_race
+        iso_code: "BRG-OR"
+        description: "Outer race spalling or fatigue"
+        physics_features: ["bpfo_energy", "bpfo_sideband_energy"]
+      - name: bearing_inner_race
+        iso_code: "BRG-IR"
+        description: "Inner race spalling or fatigue"
+        physics_features: ["bpfi_energy", "bpfi_sideband_energy"]
+      - name: bearing_ball_spin
+        iso_code: "BRG-BSF"
+        description: "Rolling element (ball/roller) defect"
+        physics_features: ["bsf_energy"]
+      - name: bearing_cage
+        iso_code: "BRG-FTF"
+        description: "Cage fault / train frequency"
+        physics_features: ["ftf_energy"]
+
+  - name: gear
+    failure_modes:
+      - name: gear_tooth_wear
+        iso_code: "GR-TW"
+        description: "Progressive wear on gear tooth flanks"
+        physics_features: ["gmf_energy", "gmf_sideband_energy"]
+      - name: gear_tooth_crack
+        iso_code: "GR-TC"
+        description: "Fatigue crack initiating at tooth root"
+        physics_features: ["gmf_energy"]
+
+  - name: shaft
+    failure_modes:
+      - name: shaft_imbalance
+        iso_code: "SH-IMB"
+        description: "Mass imbalance causing 1× running-speed vibration"
+        physics_features: ["1x_energy"]
+      - name: shaft_misalignment
+        iso_code: "SH-MIS"
+        description: "Angular or parallel misalignment; 2× dominant"
+        physics_features: ["2x_energy", "1x_energy"]
+      - name: shaft_looseness
+        iso_code: "SH-LOS"
+        description: "Mechanical looseness; multiple harmonics"
+        physics_features: ["1x_energy", "2x_energy", "3x_energy"]
+
+  - name: winding
+    failure_modes:
+      - name: winding_insulation
+        iso_code: "WND-INS"
+        description: "Stator winding insulation degradation"
+        physics_features: ["current_thd", "temperature_delta"]
+      - name: winding_phase_unbalance
+        iso_code: "WND-PH"
+        description: "Phase current imbalance"
+        physics_features: ["current_thd"]
+
+  - name: seal
+    failure_modes:
+      - name: seal_leak
+        iso_code: "SL-LK"
+        description: "Mechanical seal or lip-seal leakage"
+        physics_features: ["temperature_delta", "pressure_drop"]
+
+required_sensor_roles:
+  - vibration          # at minimum, radial vibration on the bearing housing
+
+optional_sensor_roles:
+  - temperature        # bearing/winding temperature
+  - current            # motor phase current
+  - speed              # shaft RPM
+  - pressure           # discharge / suction
+  - flow               # process flow
+  - acoustic           # airborne acoustic
+  - oil_temp           # gearbox oil temperature
+
+default_model:
+  anomaly_detection: "IsolationForestAnomalyModel"
+  classification: "LGBMClassificationModel"
+  rul_regression: "GBRULModel"
+  survival: "WeibullAFTModel"
+
+physics_features_enabled: true
+physics_param_schema: "BearingGeometry"

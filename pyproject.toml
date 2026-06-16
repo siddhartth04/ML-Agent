@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdm-agent"
+version = "0.1.0"
+description = "Predictive Maintenance Agent — Kinesis industrial platform"
+requires-python = ">=3.10"
+dependencies = [
+    # LLM abstraction
+    "litellm>=1.35.0",
+    # Tabular ML
+    "lightgbm>=4.3.0",
+    "xgboost>=2.0.0",
+    # Deep learning (optional for sequence models)
+    "torch>=2.2.0",
+    # Survival analysis
+    "lifelines>=0.29.0",
+    # Signal processing / physics features
+    "scipy>=1.12.0",
+    "librosa>=0.10.0",
+    # Uncertainty quantification
+    "mapie>=0.8.0",
+    # Explainability
+    "shap>=0.45.0",
+    # Data / ML utilities
+    "pandas>=2.2.0",
+    "numpy>=1.26.0",
+    "scikit-learn>=1.4.0",
+    # Config + validation
+    "pydantic>=2.6.0",
+    "pydantic-settings>=2.2.0",
+    "pyyaml>=6.0.0",
+    # Kafka ingestion
+    "confluent-kafka>=2.3.0",
+    # Database ingestion
+    "sqlalchemy>=2.0.0",
+    # Graph RAG (optional — Kinesis-provided services)
+    "neo4j>=5.18.0",
+    # Async
+    "anyio>=4.3.0",
+    # CLI
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.1.0",
+    "pytest-asyncio>=0.23.0",
+    "pytest-cov>=5.0.0",
+    "ruff>=0.4.0",
+    "mypy>=1.9.0",
+]
+benchmarks = [
+    "requests>=2.31.0",
+    "tqdm>=4.66.0",
+]
+
+[project.scripts]
+pdm-agent = "pdm_agent.main:app"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["pdm_agent*", "benchmarks*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.mypy]
+python_version = "3.10"
+strict = false
+ignore_missing_imports = true

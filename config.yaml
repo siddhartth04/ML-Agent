@@ -1,0 +1,86 @@
+# PdM Agent global configuration
+# All per-machine / per-class settings that need calibration with real data
+# are documented here with their placeholder values and rationale.
+
+litellm:
+  model: "gpt-4o"          # any LiteLLM-supported model string
+  provider: "openai"
+  api_key_env: "OPENAI_API_KEY"
+  temperature: 0.0
+  max_tokens: 4096
+
+ingestion:
+  kafka:
+    bootstrap_servers: "localhost:9092"
+    telemetry_topic: "telemetry.normalized"
+    outcomes_topic: "execution.outcomes"
+    consumer_group: "pdm-agent"
+  db:
+    url: ""                 # set via env PDM_DB_URL
+
+profiling:
+  min_samples_for_rate_detection: 100
+  missingness_threshold: 0.3      # flag sensor if >30% missing
+
+routing:
+  min_failure_labels_for_classification: 5
+  min_rtf_cycles_for_rul: 3       # run-to-failure cycles needed
+
+feature_layer:
+  default_window_seconds: 3600    # 1 hour trailing window; calibrate per asset
+  rolling_windows: [60, 300, 900, 3600]  # seconds
+
+physics:
+  envelope_nfft: 4096
+  sideband_count: 3               # harmonics around each fault frequency
+
+models:
+  anomaly:
+    isolation_forest:
+      n_estimators: 200
+      contamination: 0.05
+    autoencoder:
+      hidden_dims: [64, 32, 16]
+      epochs: 50
+      batch_size: 256
+  classification:
+    lightgbm:
+      n_estimators: 500
+      learning_rate: 0.05
+      num_leaves: 63
+      class_weight: "balanced"
+      early_stopping_rounds: 50
+  rul:
+    gradient_boosting:
+      n_estimators: 500
+      learning_rate: 0.05
+    survival:
+      model: "weibull_aft"        # weibull_aft | cox_ph
+
+validation:
+  test_fraction: 0.2              # time-based tail split
+  group_split: true               # hold out entire unseen assets
+  leakage_check: true
+
+training:
+  default_cadence_days: 30        # per-machine; calibrate with real drift data
+  min_new_failures_to_retrain: 3
+
+labels:
+  graduation_thresholds:
+    anomaly_to_classification: 5   # confirmed failures
+    classification_to_rul: 3       # full run-to-failure cycles
+
+rag:
+  neo4j_uri: "bolt://localhost:7687"
+  neo4j_user: "neo4j"
+  neo4j_password_env: "NEO4J_PASSWORD"
+  qdrant_url: "http://localhost:6333"
+  top_k: 5
+
+output:
+  abstain_confidence_threshold: 0.4   # below this → abstain
+  alert_severity_thresholds:
+    low: 0.4
+    medium: 0.65
+    high: 0.85
