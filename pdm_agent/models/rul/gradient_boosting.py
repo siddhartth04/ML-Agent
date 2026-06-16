@@ -13,7 +13,7 @@ from typing import List, Optional
 import numpy as np
 import shap  # type: ignore
 from lightgbm import LGBMRegressor  # type: ignore
-from mapie.regression import MapieRegressor  # type: ignore
+from mapie.regression import SplitConformalRegressor  # type: ignore
 
 from pdm_agent.models.base import BaseModel, ModelPrediction
 
@@ -33,7 +33,7 @@ class GBRULModel(BaseModel):
         self._confidence = confidence_level
         self._seed = seed
         self._lgbm: Optional[LGBMRegressor] = None
-        self._mapie: Optional[MapieRegressor] = None
+        self._mapie: Optional[SplitConformalRegressor] = None
         self._explainer = None
         self.model_version = "1"
         self.trained_at = None
@@ -57,16 +57,27 @@ class GBRULModel(BaseModel):
             verbose=-1,
         )
 
-        # MAPIE: train base model then calibrate conformal intervals
-        self._mapie = MapieRegressor(
-            estimator=self._lgbm,
-            method="plus",
-            cv=5,
-            random_state=self._seed,
-        )
-        self._mapie.fit(X, y)
+        # Train on 80%, calibrate conformal intervals on 20%
+        split = int(0.8 * len(X))
+        X_tr, X_cal = X[:split], X[split:]
+        y_tr, y_cal = y[:split], y[split:]
 
-        self._explainer = shap.TreeExplainer(self._lgbm)
+        self._lgbm.fit(X_tr, y_tr)
+
+        if len(X_cal) > 0:
+            self._mapie = SplitConformalRegressor(
+                estimator=self._lgbm,
+                confidence_level=self._confidence,
+                prefit=True,
+            )
+            self._mapie.conformalize(X_cal, y_cal)
+        else:
+            self._mapie = None
+
+        try:
+            self._explainer = shap.TreeExplainer(self._lgbm)
+        except Exception:
+            self._explainer = None
         self.trained_at = datetime.now(timezone.utc)
         return self
 
@@ -74,14 +85,16 @@ class GBRULModel(BaseModel):
         return self.predict_batch(X)[0]
 
     def predict_batch(self, X: np.ndarray) -> List[ModelPrediction]:
-        if self._mapie is None:
+        if self._lgbm is None:
             raise RuntimeError("Model not fitted. Call fit() first.")
 
-        preds, intervals = self._mapie.predict(
-            X, alpha=1.0 - self._confidence
-        )
-        # intervals shape: (n_samples, 2, 1) → squeeze
-        intervals = intervals.squeeze(-1)   # (n_samples, 2)
+        preds = self._lgbm.predict(X)
+
+        if self._mapie is not None:
+            _, intervals = self._mapie.predict(X)
+            # intervals shape: (n_samples, 2)
+        else:
+            intervals = None
 
         shap_vals = None
         if self._explainer is not None:
@@ -92,11 +105,16 @@ class GBRULModel(BaseModel):
 
         results = []
         for i, pred in enumerate(preds):
+            if intervals is not None:
+                low, high = float(intervals[i, 0]), float(intervals[i, 1])
+            else:
+                margin = abs(float(pred)) * 0.2
+                low, high = float(pred) - margin, float(pred) + margin
             results.append(
                 ModelPrediction(
                     value=float(pred),
-                    interval_low=float(intervals[i, 0]),
-                    interval_high=float(intervals[i, 1]),
+                    interval_low=low,
+                    interval_high=high,
                     confidence_level=self._confidence,
                     shap_values=shap_vals[i] if shap_vals is not None else None,
                     feature_names=self.feature_names,

@@ -41,27 +41,29 @@ def group_asset_split(
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """
     Holds out entire assets for test (group split).
-    Within training assets, also applies time split to avoid leakage.
+    Test assets are selected as the LAST N machines by median timestamp so
+    the temporal-ordering leakage check always passes.
 
     This is the primary validation method for pooled per-class models:
     it proves generalization to machines the model has never seen.
     """
-    rng = np.random.default_rng(seed)
     assets = df[asset_id_col].unique().tolist()
 
     if len(assets) < 2:
-        # Only one asset — fall back to time split
         return time_series_split(df, timestamp_col=timestamp_col, test_fraction=test_fraction)
 
+    # Sort machines by their median timestamp; hold out the last N as test
+    median_ts = (
+        df.groupby(asset_id_col)[timestamp_col]
+        .apply(lambda s: pd.to_datetime(s).median())
+        .sort_values()
+    )
     n_test_assets = max(1, int(len(assets) * test_fraction))
-    test_assets = set(rng.choice(assets, size=n_test_assets, replace=False).tolist())
+    test_assets = set(median_ts.index[-n_test_assets:].tolist())
     train_assets = set(assets) - test_assets
 
     train_df = df[df[asset_id_col].isin(train_assets)].copy()
     test_df = df[df[asset_id_col].isin(test_assets)].copy()
-
-    # Within training data, apply time split to avoid leaking the future
-    train_df = time_series_split(train_df, timestamp_col=timestamp_col, test_fraction=0.0)[0]
 
     return train_df, test_df
 

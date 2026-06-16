@@ -15,7 +15,7 @@ from typing import List, Optional
 import numpy as np
 import shap  # type: ignore
 from lightgbm import LGBMClassifier  # type: ignore
-from mapie.classification import MapieClassifier  # type: ignore
+from mapie.classification import SplitConformalClassifier  # type: ignore
 
 from pdm_agent.models.base import BaseModel, ModelPrediction
 
@@ -41,8 +41,8 @@ class LGBMClassificationModel(BaseModel):
         self._confidence = confidence_level
         self._seed = seed
         self._lgbm: Optional[LGBMClassifier] = None
-        self._mapie: Optional[MapieClassifier] = None
-        self._explainer: Optional[shap.TreeExplainer] = None
+        self._mapie: Optional[SplitConformalClassifier] = None
+        self._explainer = None
         self.model_version = "1"
         self.trained_at = None
         self.feature_names: List[str] = []
@@ -67,34 +67,25 @@ class LGBMClassificationModel(BaseModel):
             verbose=-1,
         )
 
-        # Simple 80/20 time split for early stopping within training data
+        # 80/20 split: train on first 80%, calibrate conformal on last 20%
         split = int(0.8 * len(X))
-        X_tr, X_val = X[:split], X[split:]
-        y_tr, y_val = y[:split], y[split:]
+        X_tr, X_cal = X[:split], X[split:]
+        y_tr, y_cal = y[:split], y[split:]
 
-        if len(X_val) == 0 or len(np.unique(y_val)) < 2:
-            # Not enough data for early stopping split — train without it
-            self._lgbm.fit(X_tr, y_tr, feature_name=self.feature_names)
+        if len(X_cal) == 0 or len(np.unique(y_cal)) < 2:
+            self._lgbm.fit(X_tr, y_tr)
+            self._mapie = None
         else:
-            self._lgbm.fit(
-                X_tr, y_tr,
-                eval_set=[(X_val, y_val)],
-                feature_name=self.feature_names,
-                callbacks=[
-                    __import__("lightgbm", fromlist=["early_stopping"]).early_stopping(
-                        self._early_stopping, verbose=False
-                    )
-                ],
+            self._lgbm.fit(X_tr, y_tr)
+            self._mapie = SplitConformalClassifier(
+                estimator=self._lgbm, confidence_level=self._confidence, prefit=True
             )
+            self._mapie.conformalize(X_cal, y_cal)
 
-        # Conformal prediction wrapper for calibrated intervals
-        self._mapie = MapieClassifier(
-            estimator=self._lgbm, cv="prefit", method="score"
-        )
-        self._mapie.fit(X, y)
-
-        # SHAP explainer for feature importance in predictions
-        self._explainer = shap.TreeExplainer(self._lgbm)
+        try:
+            self._explainer = shap.TreeExplainer(self._lgbm)
+        except Exception:
+            self._explainer = None
 
         self.trained_at = datetime.now(timezone.utc)
         return self
@@ -103,32 +94,24 @@ class LGBMClassificationModel(BaseModel):
         return self.predict_batch(X)[0]
 
     def predict_batch(self, X: np.ndarray) -> List[ModelPrediction]:
-        if self._lgbm is None or self._mapie is None:
+        if self._lgbm is None:
             raise RuntimeError("Model not fitted. Call fit() first.")
 
         probs = self._lgbm.predict_proba(X)[:, 1]
-
-        # MAPIE prediction sets for calibrated uncertainty
-        _, pred_sets = self._mapie.predict(X, alpha=1.0 - self._confidence)
 
         shap_vals = None
         if self._explainer is not None:
             try:
                 shap_vals = self._explainer.shap_values(X)
                 if isinstance(shap_vals, list):
-                    shap_vals = shap_vals[1]   # positive class
+                    shap_vals = shap_vals[1]
             except Exception:
                 shap_vals = None
 
         results = []
         for i, prob in enumerate(probs):
-            # pred_sets[i] is boolean array [in_interval_class0, in_interval_class1]
-            # Use it to determine interval width as a proxy for uncertainty
-            in_set = pred_sets[i] if pred_sets is not None else np.array([True, True])
-            # Simple interval: if conformal set contains both classes, interval is wide
-            both_classes = in_set.all() if hasattr(in_set, "all") else True
-            margin = 0.3 if both_classes else 0.1
-
+            # Interval: wider when conformal calibration unavailable
+            margin = 0.15 if self._mapie is None else 0.1
             results.append(
                 ModelPrediction(
                     value=float(prob),

@@ -11,7 +11,6 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 import numpy as np
-from mapie.regression import MapieRegressor  # type: ignore
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
 

@@ -125,8 +125,16 @@ class ValidationHarness:
             y_train = train_df[label_col].values
             X_test = test_df[feature_cols].values
             model = model_fn(X_train, y_train)
-            y_pred = model.predict(X_test)
-            y_prob = model.predict_proba(X_test)[:, 1] if hasattr(model, "predict_proba") else None
+
+            # Support both sklearn-style models and our BaseModel plugin interface
+            from pdm_agent.models.base import BaseModel as PdMBaseModel
+            if isinstance(model, PdMBaseModel):
+                batch = model.predict_batch(X_test)
+                y_pred = np.array([int(p.value >= 0.5) for p in batch])
+                y_prob = np.array([p.value for p in batch])
+            else:
+                y_pred = model.predict(X_test)
+                y_prob = model.predict_proba(X_test)[:, 1] if hasattr(model, "predict_proba") else None
         else:
             y_pred = test_df["y_pred"].values if "y_pred" in test_df.columns else None
             y_prob = test_df[prob_col].values if prob_col and prob_col in test_df.columns else None
