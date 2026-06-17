@@ -91,8 +91,12 @@ class GBRULModel(BaseModel):
         preds = self._lgbm.predict(X)
 
         if self._mapie is not None:
-            _, intervals = self._mapie.predict(X)
-            # intervals shape: (n_samples, 2)
+            # MAPIE 1.4.x: predict_interval returns (point_preds, intervals)
+            # intervals shape is (n_samples, 2, 1) → squeeze trailing axis
+            _, intervals = self._mapie.predict_interval(X)
+            intervals = np.asarray(intervals)
+            if intervals.ndim == 3:
+                intervals = intervals[:, :, 0]
         else:
             intervals = None
 

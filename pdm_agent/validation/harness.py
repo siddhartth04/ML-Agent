@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
 from .leakage import LeakageChecker, LeakageReport
-from .metrics import PdMMetrics, compute_pdm_metrics
+from .metrics import PdMMetrics, RULMetrics, compute_pdm_metrics
 from .splits import group_asset_split, time_series_split
 
 log = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ class ValidationResult:
     dataset_name: str
     split_strategy: str                    # "time" | "group_asset"
     leakage_report: LeakageReport
-    metrics: Optional[PdMMetrics]
+    metrics: Optional[Union[PdMMetrics, RULMetrics]]
     fold_metrics: List[PdMMetrics] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
 
@@ -64,6 +64,7 @@ class ValidationHarness:
         seed: int = 42,
         missed_failure_cost: float = 10.0,
         false_alarm_cost: float = 1.0,
+        task: str = "classification",   # "classification" | "regression" (RUL)
     ) -> None:
         self._model_id = model_id
         self._test_frac = test_fraction
@@ -71,6 +72,7 @@ class ValidationHarness:
         self._seed = seed
         self._mf_cost = missed_failure_cost
         self._fa_cost = false_alarm_cost
+        self._task = task
         self._leakage = LeakageChecker()
 
     def validate(
@@ -103,7 +105,20 @@ class ValidationHarness:
                 feature_df, timestamp_col=timestamp_col, test_fraction=self._test_frac
             )
 
-        leakage_report = self._leakage.check_temporal_ordering(train_df, test_df, timestamp_col)
+        # Choose the leakage check that matches the split strategy:
+        #  - time split  → train timestamps must precede test timestamps
+        #  - group split → assets are independent run-to-failure units, so the
+        #    relevant guarantee is that no asset appears in both sets (their
+        #    cycle-times legitimately overlap). Applying the temporal-ordering
+        #    check across disjoint independent assets is a false positive.
+        if self._group_split:
+            leakage_report = self._leakage.check_group_disjoint(
+                train_df, test_df, asset_id_col
+            )
+        else:
+            leakage_report = self._leakage.check_temporal_ordering(
+                train_df, test_df, timestamp_col
+            )
         if not leakage_report.passed:
             log.error("Leakage detected — aborting validation.\n%s", leakage_report)
             return ValidationResult(
@@ -120,6 +135,8 @@ class ValidationHarness:
             if c not in {label_col, asset_id_col, timestamp_col, "y_pred", prob_col}
         ]
 
+        is_regression = self._task == "regression"
+
         if model_fn is not None:
             X_train = train_df[feature_cols].values
             y_train = train_df[label_col].values
@@ -130,11 +147,19 @@ class ValidationHarness:
             from pdm_agent.models.base import BaseModel as PdMBaseModel
             if isinstance(model, PdMBaseModel):
                 batch = model.predict_batch(X_test)
-                y_pred = np.array([int(p.value >= 0.5) for p in batch])
-                y_prob = np.array([p.value for p in batch])
+                if is_regression:
+                    y_pred = np.array([p.value for p in batch])
+                    y_prob = None
+                else:
+                    y_pred = np.array([int(p.value >= 0.5) for p in batch])
+                    y_prob = np.array([p.value for p in batch])
             else:
                 y_pred = model.predict(X_test)
-                y_prob = model.predict_proba(X_test)[:, 1] if hasattr(model, "predict_proba") else None
+                y_prob = (
+                    model.predict_proba(X_test)[:, 1]
+                    if not is_regression and hasattr(model, "predict_proba")
+                    else None
+                )
         else:
             y_pred = test_df["y_pred"].values if "y_pred" in test_df.columns else None
             y_prob = test_df[prob_col].values if prob_col and prob_col in test_df.columns else None
@@ -151,18 +176,24 @@ class ValidationHarness:
                 notes=["No predictions available; supply model_fn or y_pred column."],
             )
 
-        metrics = compute_pdm_metrics(
-            y_true=y_true.astype(int),
-            y_pred=y_pred.astype(int),
-            y_prob=y_prob,
-            missed_failure_cost=self._mf_cost,
-            false_alarm_cost=self._fa_cost,
-        )
-
-        leakage_report2 = self._leakage.check_metric_sanity(
-            recall=metrics.recall_failure,
-            auc=metrics.auc_roc,
-        )
+        if is_regression:
+            from .metrics import compute_regression_metrics
+            metrics = compute_regression_metrics(
+                y_true=y_true.astype(float), y_pred=np.asarray(y_pred, dtype=float)
+            )
+            leakage_report2 = LeakageReport(passed=True)
+        else:
+            metrics = compute_pdm_metrics(
+                y_true=y_true.astype(int),
+                y_pred=y_pred.astype(int),
+                y_prob=y_prob,
+                missed_failure_cost=self._mf_cost,
+                false_alarm_cost=self._fa_cost,
+            )
+            leakage_report2 = self._leakage.check_metric_sanity(
+                recall=metrics.recall_failure,
+                auc=metrics.auc_roc,
+            )
 
         return ValidationResult(
             model_id=self._model_id,

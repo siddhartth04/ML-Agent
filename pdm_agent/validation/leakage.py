@@ -66,6 +66,41 @@ class LeakageChecker:
             )
         return LeakageReport(passed=len(issues) == 0, issues=issues)
 
+    def check_group_disjoint(
+        self,
+        train: pd.DataFrame,
+        test: pd.DataFrame,
+        asset_id_col: str = "machine_id",
+    ) -> LeakageReport:
+        """
+        For group-asset splits: no asset may appear in both train and test.
+
+        This is the correct leakage guarantee for pooled per-class models where
+        each asset is an independent run-to-failure unit. Their absolute
+        timestamps may overlap (parallel cycle-time) without any real leakage —
+        what matters is that the model is evaluated on entirely unseen machines.
+        """
+        issues = []
+        warnings = []
+        if train.empty or test.empty:
+            return LeakageReport(passed=True, warnings=["Train or test set is empty."])
+
+        train_assets = set(train[asset_id_col].unique())
+        test_assets = set(test[asset_id_col].unique())
+        overlap = train_assets & test_assets
+
+        if overlap:
+            issues.append(
+                f"Group leakage: {len(overlap)} asset(s) appear in both train and "
+                f"test sets ({sorted(overlap)[:5]}...). Held-out assets must be unseen."
+            )
+        else:
+            warnings.append(
+                f"Group split OK: {len(test_assets)} unseen test asset(s), "
+                f"{len(train_assets)} train asset(s), disjoint."
+            )
+        return LeakageReport(passed=len(issues) == 0, issues=issues, warnings=warnings)
+
     def check_feature_timestamps(
         self,
         feature_df: pd.DataFrame,

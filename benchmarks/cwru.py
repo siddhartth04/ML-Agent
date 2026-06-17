@@ -222,16 +222,10 @@ def run_cwru_benchmark(
 
     df = pd.DataFrame(X, columns=feature_names)
     df["label"] = y_binary
-    # Assign 10 fake units; give each unit a disjoint timestamp block so the
-    # temporal-ordering leakage check passes on group splits.
+    # Assign 10 synthetic units so the group split can hold out entire unseen
+    # units (the group-disjoint leakage check validates no unit is in both sets).
     n_units = 10
-    unit_ids = [f"cwru_unit_{i % n_units}" for i in range(len(X))]
-    df["machine_id"] = unit_ids
-    # Sequential timestamps globally — each unit's block follows the previous one
-    df["timestamp"] = pd.date_range("2020-01-01", periods=len(X), freq="1s")
-    # Re-order so rows are sorted by (unit_id, within-unit position) and timestamps
-    # are monotonically increasing within each unit block
-    df = df.sort_values(["machine_id", "timestamp"]).reset_index(drop=True)
+    df["machine_id"] = [f"cwru_unit_{i % n_units}" for i in range(len(X))]
     df["timestamp"] = pd.date_range("2020-01-01", periods=len(X), freq="1s")
 
     harness = ValidationHarness(

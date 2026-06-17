@@ -153,18 +153,25 @@ class FeaturePipeline:
                         physics_feature_names.append(f"physics__{k}")
                     rpm_used = live_rpm or self._physics_params.nominal_rpm
 
-        # 3. Data quality
-        all_ts = df["timestamp"].sort_values().tolist()
+        # 3. Data quality — use UNIQUE timestamps (the sampling cadence),
+        # since multiple sensors share each timestamp and would otherwise
+        # produce zero-length intervals.
+        all_ts = df["timestamp"].drop_duplicates().sort_values().tolist()
         n = len(all_ts)
         gaps = 0
         if n > 1:
             intervals = [
                 (all_ts[i + 1] - all_ts[i]).total_seconds() for i in range(n - 1)
             ]
-            median_interval = float(np.median(intervals))
-            gaps = sum(1 for iv in intervals if iv > 2 * median_interval)
-            expected = max(int((as_of - all_ts[0]).total_seconds() / median_interval), 1)
-            frame.window_coverage = min(n / expected, 1.0)
+            # Only consider positive intervals for the cadence estimate
+            positive = [iv for iv in intervals if iv > 0]
+            median_interval = float(np.median(positive)) if positive else 0.0
+            if median_interval > 0:
+                gaps = sum(1 for iv in intervals if iv > 2 * median_interval)
+                expected = max(int((as_of - all_ts[0]).total_seconds() / median_interval), 1)
+                frame.window_coverage = min(n / expected, 1.0)
+            else:
+                frame.window_coverage = 1.0
         else:
             frame.window_coverage = 1.0 if n == 1 else 0.0
 

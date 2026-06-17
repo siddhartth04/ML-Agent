@@ -88,9 +88,13 @@ class WeibullAFTModel(BaseModel):
 
         results = []
         for i, rul in enumerate(median_rul):
-            # Use percentile bands of predicted survival time as interval
-            t_low = float(self._model.predict_percentile(df.iloc[[i]], p=alpha / 2).values[0])
-            t_high = float(self._model.predict_percentile(df.iloc[[i]], p=1 - alpha / 2).values[0])
+            # Use percentile bands of predicted survival time as interval.
+            # predict_percentile(p) returns the time t at which survival S(t)=p,
+            # so a HIGH p gives an EARLY time and a LOW p gives a LATE time.
+            # Sort the two endpoints so interval_low <= interval_high.
+            t_a = float(self._model.predict_percentile(df.iloc[[i]], p=alpha / 2).values[0])
+            t_b = float(self._model.predict_percentile(df.iloc[[i]], p=1 - alpha / 2).values[0])
+            t_low, t_high = min(t_a, t_b), max(t_a, t_b)
             results.append(
                 ModelPrediction(
                     value=float(rul),

@@ -18,7 +18,56 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
     average_precision_score,
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score,
 )
+
+
+@dataclass
+class RULMetrics:
+    """
+    Regression metrics for RUL tasks (§4.5/§4.6).
+    Includes the NASA asymmetric scoring function used on C-MAPSS, which
+    penalises LATE predictions (over-estimating RUL) more than early ones.
+    """
+    rmse: float
+    mae: float
+    r2: float
+    nasa_score: float           # lower is better
+    n_total: int = 0
+    notes: List[str] = field(default_factory=list)
+
+    def summary(self) -> str:
+        lines = [
+            f"RMSE={self.rmse:.2f}  MAE={self.mae:.2f}  R2={self.r2:.3f}  "
+            f"NASA_score={self.nasa_score:.1f}  n={self.n_total}"
+        ]
+        for note in self.notes:
+            lines.append(f"  NOTE: {note}")
+        return "\n".join(lines)
+
+
+def compute_regression_metrics(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+) -> RULMetrics:
+    """
+    RUL regression metrics. The NASA C-MAPSS score asymmetrically penalises
+    late predictions (d = y_pred - y_true): late (d>0) uses exp(d/10)-1,
+    early (d<=0) uses exp(-d/13)-1.
+    """
+    rmse = float(np.sqrt(mean_squared_error(y_true, y_pred)))
+    mae = float(mean_absolute_error(y_true, y_pred))
+    try:
+        r2 = float(r2_score(y_true, y_pred))
+    except Exception:
+        r2 = float("nan")
+
+    d = y_pred - y_true
+    nasa = float(np.sum(np.where(d > 0, np.exp(d / 10.0) - 1.0, np.exp(-d / 13.0) - 1.0)))
+
+    return RULMetrics(rmse=rmse, mae=mae, r2=r2, nasa_score=nasa, n_total=len(y_true))
 
 
 @dataclass

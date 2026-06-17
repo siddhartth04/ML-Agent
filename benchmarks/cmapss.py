@@ -75,13 +75,30 @@ class CMAPSSLoader:
                 f"C-MAPSS training file not found: {path}\n"
                 "Download from NASA Prognostics Data Repository."
             )
-        df = pd.read_csv(path, sep=" ", header=None, names=_CMAPSS_COLUMNS)
-        df.dropna(axis=1, how="all", inplace=True)
+        df = self._read_cmapss_txt(path)
 
         # Compute RUL: max_cycle - current_cycle for each engine unit
         max_cycles = df.groupby("unit")["cycle"].max()
         df["rul"] = df.apply(lambda r: max_cycles[r["unit"]] - r["cycle"], axis=1)
         return df
+
+    @staticmethod
+    def _read_cmapss_txt(path: Path) -> pd.DataFrame:
+        """
+        Robustly parse a C-MAPSS .txt file.
+
+        The files are whitespace-delimited with a trailing space on each line,
+        which naively yields a spurious 27th column and, when 26 names are
+        supplied, makes pandas use the first field as the index (shifting every
+        column). We therefore parse all whitespace-separated fields first, keep
+        the leading 26, and only then assign names.
+        """
+        raw = pd.read_csv(path, sep=r"\s+", header=None, engine="python")
+        raw = raw.iloc[:, : len(_CMAPSS_COLUMNS)]
+        raw.columns = _CMAPSS_COLUMNS
+        raw["unit"] = raw["unit"].astype(int)
+        raw["cycle"] = raw["cycle"].astype(int)
+        return raw
 
     def load_test(self) -> Tuple[pd.DataFrame, pd.Series]:
         """Returns (test_df, true_rul_series)."""
@@ -91,10 +108,8 @@ class CMAPSSLoader:
         if not test_path.exists():
             raise FileNotFoundError(f"C-MAPSS test file not found: {test_path}")
 
-        df = pd.read_csv(test_path, sep=" ", header=None, names=_CMAPSS_COLUMNS)
-        df.dropna(axis=1, how="all", inplace=True)
-
-        true_rul = pd.read_csv(rul_path, header=None, names=["rul"]).squeeze()
+        df = self._read_cmapss_txt(test_path)
+        true_rul = pd.read_csv(rul_path, sep=r"\s+", header=None, names=["rul"]).squeeze()
         return df, true_rul
 
     def replay_as_records(
@@ -185,6 +200,7 @@ def run_cmapss_benchmark(
         model_id="gb_rul_cmapss",
         use_group_split=True,
         test_fraction=0.2,
+        task="regression",
     )
 
     def model_factory(X_tr, y_tr):
