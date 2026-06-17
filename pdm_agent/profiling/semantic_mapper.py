@@ -242,12 +242,17 @@ Return a JSON array, one object per sensor in the same order:
 Return ONLY the JSON array, no other text."""
 
         try:
-            response = litellm.completion(
+            kwargs: dict = dict(
                 model=self._settings.litellm_model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=self._settings.litellm_temperature,
                 response_format={"type": "json_object"},
             )
+            if self._settings.litellm_api_key:
+                kwargs["api_key"] = self._settings.litellm_api_key
+            if self._settings.litellm_api_base:
+                kwargs["api_base"] = self._settings.litellm_api_base
+            response = litellm.completion(**kwargs)
             content = response.choices[0].message.content or "[]"
             # unwrap if wrapped in an object
             parsed = json.loads(content)
@@ -288,12 +293,17 @@ Return JSON:
 Return ONLY the JSON object, no other text."""
 
         try:
-            response = litellm.completion(
+            kwargs: dict = dict(
                 model=self._settings.litellm_model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=self._settings.litellm_temperature,
                 response_format={"type": "json_object"},
             )
+            if self._settings.litellm_api_key:
+                kwargs["api_key"] = self._settings.litellm_api_key
+            if self._settings.litellm_api_base:
+                kwargs["api_base"] = self._settings.litellm_api_base
+            response = litellm.completion(**kwargs)
             obj = json.loads(response.choices[0].message.content or "{}")
             eq_class = obj.get("equipment_class", "unknown")
             return AssetClassMapping(

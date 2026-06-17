@@ -3,9 +3,13 @@
 # are documented here with their placeholder values and rationale.
 
 litellm:
-  model: "gpt-4o"          # any LiteLLM-supported model string
+  # Endpoint is the OpenAI-compatible v1 surface (.../openai/v1), so use the
+  # openai/ prefix — it calls {api_base}/chat/completions directly. The azure/
+  # prefix would append /openai/deployments/... and 404 ("Resource not found").
+  model: "openai/DeepSeek-V3.2"
   provider: "openai"
-  api_key_env: "OPENAI_API_KEY"
+  api_key_env: "AZURE_AI_API_KEY"   # resolved at call time → passed as api_key=
+  api_base_env: "AZURE_AI_API_BASE"  # https://<resource>.openai.azure.com/openai/v1
   temperature: 0.0
   max_tokens: 4096
 

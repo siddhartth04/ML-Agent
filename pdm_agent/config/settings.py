@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import List, Optional
+
+# Load .env file before pydantic-settings reads env vars
+try:
+    from dotenv import load_dotenv
+    load_dotenv(override=False)
+except ImportError:
+    pass
 
 import yaml
 from pydantic import Field
@@ -14,6 +22,7 @@ class LiteLLMSettings(BaseSettings):
     model: str = "gpt-4o"
     provider: str = "openai"
     api_key_env: str = "OPENAI_API_KEY"
+    api_base_env: str = ""
     temperature: float = 0.0
     max_tokens: int = 4096
 
@@ -30,8 +39,24 @@ class Settings(BaseSettings):
 
     litellm_model: str = "gpt-4o"
     litellm_provider: str = "openai"
+    litellm_api_key_env: str = "OPENAI_API_KEY"   # env var name holding the API key
+    litellm_api_base_env: str = ""                 # env var name holding the API base URL
     litellm_temperature: float = 0.0
     litellm_max_tokens: int = 4096
+
+    @property
+    def litellm_api_key(self) -> Optional[str]:
+        """Resolved API key (None if env var is unset or empty)."""
+        if self.litellm_api_key_env:
+            return os.environ.get(self.litellm_api_key_env) or None
+        return None
+
+    @property
+    def litellm_api_base(self) -> Optional[str]:
+        """Resolved API base URL (None if not configured)."""
+        if self.litellm_api_base_env:
+            return os.environ.get(self.litellm_api_base_env) or None
+        return None
 
     abstain_confidence_threshold: float = 0.4
     default_window_seconds: int = 3600
@@ -59,22 +84,28 @@ class Settings(BaseSettings):
             with open(path) as f:
                 data = yaml.safe_load(f) or {}
             flat: dict = {}
-            # flatten nested yaml into env-style keys
             for section, values in data.items():
                 if isinstance(values, dict):
                     for k, v in values.items():
                         flat[f"{section}_{k}"] = v
                 else:
                     flat[section] = values
-            return cls(**{k: v for k, v in flat.items() if hasattr(cls.model_fields, k)})
+            # Env vars (PDM_*) override yaml values — only use yaml as fallback
+            kwargs = {k: v for k, v in flat.items() if k in cls.model_fields}
+            env_prefix = "PDM_"
+            for field_name in list(kwargs.keys()):
+                env_name = f"{env_prefix}{field_name}".upper()
+                if env_name in os.environ:
+                    del kwargs[field_name]   # let pydantic-settings read from env
+            return cls(**kwargs)
         return cls()
 
 
 _settings: Optional[Settings] = None
 
 
-def get_settings() -> Settings:
+def get_settings(reload: bool = False) -> Settings:
     global _settings
-    if _settings is None:
-        _settings = Settings()
+    if _settings is None or reload:
+        _settings = Settings.from_yaml()
     return _settings

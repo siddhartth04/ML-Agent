@@ -272,12 +272,17 @@ class PdMAgent:
         prompt = self._build_recommendation_prompt(prediction, rag_context)
 
         try:
-            response = litellm.completion(
+            kwargs: dict = dict(
                 model=self._settings.litellm_model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=self._settings.litellm_temperature,
                 max_tokens=512,
             )
+            if self._settings.litellm_api_key:
+                kwargs["api_key"] = self._settings.litellm_api_key
+            if self._settings.litellm_api_base:
+                kwargs["api_base"] = self._settings.litellm_api_base
+            response = litellm.completion(**kwargs)
             recommendation = response.choices[0].message.content or ""
         except Exception as exc:
             log.warning("LLM recommendation generation failed: %s", exc)

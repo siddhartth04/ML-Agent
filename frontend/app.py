@@ -211,42 +211,180 @@ def data_profiler() -> None:
 # ══════════════════════════════════════════════════════════════════════════
 def predict_page() -> None:
     from pdm_agent.contracts.prediction import Framing
-    from pdm_agent.features.pipeline import FeaturePipeline
+    from pdm_agent.features.pipeline import FeaturePipeline, FeatureFrame
     from pdm_agent.models.anomaly.isolation_forest import IsolationForestAnomalyModel
     from pdm_agent.models.registry import ModelRegistry
     from pdm_agent.inference.engine import InferenceEngine
-    from pdm_agent.ontology.schema import Asset
+    from pdm_agent.ontology.schema import Asset, BearingGeometry, PhysicsParams
     from pdm_agent.routing.framing_router import FramingRouter, LabelSummary
+    from pdm_agent.ingestion.csv_reader import CsvReader
+    from pdm_agent.profiling.profiler import DataProfiler
+    from pdm_agent.profiling.semantic_mapper import SemanticMapper
 
     st.header("Run a Prediction")
     st.write(
-        "End-to-end demo on synthetic vibration data: train a per-asset anomaly model "
-        "on 'normal' history, then score a fresh window. Returns the full structured "
-        "`PredictionObject` — never a bare number."
+        "Upload your CSV, set optional bearing geometry, click **Train & Predict**. "
+        "The agent trains on your normal rows and scores the latest window."
     )
 
+    # ── Inputs ──────────────────────────────────────────────────────────
     col1, col2 = st.columns(2)
     with col1:
-        machine_id = st.text_input("Machine ID", value="PUMP-01")
-        n_train = st.slider("Normal history samples", 200, 5000, 1000, step=100)
+        machine_id = st.text_input("Machine ID", value="GEARBOX-01")
+        uploaded = st.file_uploader("Sensor CSV", type=["csv"])
+        failure_col = st.text_input("Failure flag column (leave blank if none)", value="FAILURE_FLAG")
+
     with col2:
-        anomaly_strength = st.slider("Injected anomaly strength", 0.0, 5.0, 2.0, step=0.5)
-        st.caption("0 = healthy window · higher = stronger deviation from normal")
+        st.subheader("Bearing geometry (optional — enables physics features)")
+        use_physics = st.checkbox("Enable physics features", value=False)
+        if use_physics:
+            n_balls = st.number_input("Number of balls", value=9, min_value=1)
+            ball_dia = st.number_input("Ball diameter (in)", value=0.3126, format="%.4f")
+            pitch_dia = st.number_input("Pitch diameter (in)", value=1.537, format="%.4f")
+            contact_angle = st.number_input("Contact angle (deg)", value=15.17, format="%.2f")
+
+    use_llm = st.checkbox("Generate LLM recommendation (needs AZURE_AI_API_KEY in .env)", value=False)
 
     if not st.button("Train & Predict", type="primary"):
         return
 
-    # 1. Synthesise normal training data (vibration + temperature)
-    rng = np.random.default_rng(42)
-    train_X = np.column_stack([
-        rng.normal(0.4, 0.05, n_train),   # vibration rms
-        rng.normal(70, 2.0, n_train),     # temperature
-        rng.normal(1480, 5, n_train),     # rpm
-    ])
-    feature_names = ["vibration__vibration_rms", "temperature__temperature_mean", "speed__speed_mean"]
+    if not uploaded:
+        st.error("Please upload a CSV file first.")
+        return
 
-    # 2. Train per-asset anomaly model
-    with st.spinner("Training Isolation Forest on normal data..."):
+    # ── Load CSV ─────────────────────────────────────────────────────────
+    tmp = ROOT / "_predict_upload.csv"
+    tmp.write_bytes(uploaded.getvalue())
+
+    with st.spinner("Reading and profiling sensors..."):
+        reader = CsvReader(default_machine_id=machine_id)
+        records = reader.read_all(tmp)
+
+    if not records:
+        st.error("No records parsed. Check CSV format.")
+        tmp.unlink(missing_ok=True)
+        return
+
+    st.success(f"Loaded {len(records):,} records from {len({r.sensor_tag for r in records})} sensors.")
+
+    # ── Profile + map tags ───────────────────────────────────────────────
+    with st.spinner("Mapping sensor tags to canonical roles..."):
+        profiler = DataProfiler()
+        profile = profiler.profile(records)
+        mapper = SemanticMapper()
+        tag_maps = mapper.map_tags(profile.sensor_profiles, use_llm=False)
+
+    role_map = {tag: m.canonical_role for tag, m in tag_maps.items() if m.is_mapped}
+    st.subheader("Tag → role mapping")
+    map_df = pd.DataFrame([
+        {"sensor_tag": t, "role": m.canonical_role, "confidence": m.confidence}
+        for t, m in tag_maps.items()
+    ])
+    st.dataframe(map_df, use_container_width=True)
+
+    # ── Build feature pipeline ───────────────────────────────────────────
+    physics_params = None
+    if use_physics:
+        physics_params = PhysicsParams(
+            nominal_rpm=1480.0,
+            bearing=BearingGeometry(
+                n_balls=int(n_balls),
+                ball_diameter=ball_dia,
+                pitch_diameter=pitch_dia,
+                contact_angle_deg=contact_angle,
+            ),
+        )
+
+    pipeline = FeaturePipeline(
+        role_map=role_map,
+        physics_enabled=use_physics,
+        physics_params=physics_params,
+    )
+
+    # ── Split: train on normal rows, score on last window ────────────────
+    # Detect failure flag in raw CSV
+    raw_df = pd.read_csv(tmp)
+    tmp.unlink(missing_ok=True)
+
+    has_failure_col = failure_col and failure_col in raw_df.columns
+    if has_failure_col:
+        normal_mask = raw_df[failure_col] == 0
+        n_normal = normal_mask.sum()
+        n_failure = (~normal_mask).sum()
+        st.info(f"Found failure column `{failure_col}`: {n_normal} normal rows, {n_failure} failure rows.")
+    else:
+        # Use first 75% as "normal" for training
+        cutoff = int(len(raw_df) * 0.75)
+        normal_mask = pd.Series([True] * cutoff + [False] * (len(raw_df) - cutoff))
+        st.info("No failure column — using first 75% of rows as normal training data.")
+
+    # Compute feature vectors for all records grouped by timestamp
+    with st.spinner("Computing features..."):
+        # Exclude the failure flag column from sensor records
+        normal_records = [r for r in records if r.sensor_tag != failure_col]
+
+        # Split records by timestamp ordering
+        all_ts = sorted({r.timestamp for r in normal_records})
+        cutoff_ts = all_ts[int(len(all_ts) * 0.75)] if not has_failure_col else None
+
+        train_records = []
+        test_records = []
+        for r in normal_records:
+            if has_failure_col:
+                row_matches = raw_df[
+                    pd.to_datetime(raw_df.get("timestamp", raw_df.columns[0])).astype(str).str[:19]
+                    == str(r.timestamp)[:19]
+                ]
+                is_normal = row_matches[failure_col].iloc[0] == 0 if len(row_matches) > 0 else True
+                (train_records if is_normal else test_records).append(r)
+            else:
+                (train_records if r.timestamp < cutoff_ts else test_records).append(r)
+
+        if not train_records:
+            st.error("Could not separate normal training records.")
+            return
+
+        # Use the data's own max timestamp as as_of — prevents coverage from being
+        # computed as (actual_records / years_until_now) ≈ 0
+        train_as_of = max(r.timestamp for r in train_records)
+        score_records = test_records if test_records else normal_records[-max(1, len(normal_records)//10):]
+        test_as_of = max(r.timestamp for r in score_records)
+
+        train_frame = pipeline.compute(train_records, as_of=train_as_of)
+        test_frame = pipeline.compute(score_records, as_of=test_as_of)
+
+    if not train_frame.feature_vector:
+        st.error("Feature pipeline returned empty vector. Check that sensor roles were mapped correctly.")
+        return
+
+    feature_names = list(train_frame.feature_vector.keys())
+    train_X = np.array([[train_frame.feature_vector.get(f, 0.0) for f in feature_names]])
+
+    st.success(f"Features computed: **{len(feature_names)}** features from your data.")
+    st.write("Features used:", feature_names)
+
+    # ── Train model ───────────────────────────────────────────────────────
+    # Build multiple training snapshots by sliding as_of through the train window
+    with st.spinner("Building per-timestamp feature matrix for training..."):
+        train_rows = []
+        train_ts_list = sorted({r.timestamp for r in train_records})
+        n_snaps = min(100, len(train_ts_list))
+        step = max(1, len(train_ts_list) // n_snaps)
+        # Start from index 10 so early snapshots have enough history for stats
+        for i in range(10, len(train_ts_list), step):
+            snap_ts = train_ts_list[i]
+            snap_recs = [r for r in train_records if r.timestamp <= snap_ts]
+            if snap_recs:
+                f = pipeline.compute(snap_recs, as_of=snap_ts)
+                if f.feature_vector:
+                    train_rows.append([f.feature_vector.get(k, 0.0) for k in feature_names])
+
+    if len(train_rows) < 5:
+        st.warning(f"Only {len(train_rows)} training snapshots — model may be unreliable.")
+
+    train_X = np.array(train_rows)
+
+    with st.spinner(f"Training Isolation Forest on {len(train_X)} normal snapshots..."):
         model = IsolationForestAnomalyModel(n_estimators=200, contamination=0.05)
         model.fit(train_X, feature_names=feature_names)
 
@@ -254,42 +392,63 @@ def predict_page() -> None:
     registry.stage((machine_id, Framing.anomaly_detection), model)
     registry.promote((machine_id, Framing.anomaly_detection))
 
-    # 3. Build a fresh window (healthy + injected anomaly)
-    test_vec = np.array([
-        0.4 + anomaly_strength * 0.1,
-        70 + anomaly_strength * 3,
-        1480,
-    ])
-
-    # 4. Build a FeatureFrame manually (bypass raw-signal pipeline for the demo)
-    from pdm_agent.features.pipeline import FeatureFrame
-    frame = FeatureFrame(
-        machine_id=machine_id,
-        as_of=datetime.now(timezone.utc),
-        feature_vector=dict(zip(feature_names, test_vec.tolist())),
-        feature_names=feature_names,
-        window_coverage=1.0,
-        gaps_detected=False,
-        stale=False,
-    )
-
-    # 5. Framing + inference
+    # ── Inference ─────────────────────────────────────────────────────────
     router = FramingRouter()
-    decision = router.decide(LabelSummary(), equipment_class="rotating_equipment")
+    label_summary = LabelSummary()
+    decision = router.decide(label_summary, equipment_class="rotating_equipment")
     engine = InferenceEngine(model_registry=registry, abstain_threshold=0.4)
-    asset = Asset(asset_id=machine_id, customer_id="demo", equipment_class="rotating_equipment")
+    asset_kwargs: dict = dict(
+        asset_id=machine_id,
+        customer_id="demo",
+        equipment_class="rotating_equipment",
+    )
+    if physics_params is not None:
+        asset_kwargs["physics_params"] = physics_params
+    asset = Asset(**asset_kwargs)
 
     pred = engine.predict(
         asset=asset,
-        feature_frame=frame,
+        feature_frame=test_frame,
         framing_decision=decision,
-        label_summary_for_graduation=router.graduation_status(LabelSummary()),
+        label_summary_for_graduation=router.graduation_status(label_summary),
     )
 
-    # 6. Render the PredictionObject
-    st.subheader("Prediction Object")
+    # ── LLM recommendation ────────────────────────────────────────────────
+    if use_llm and not pred.abstained:
+        with st.spinner("Generating LLM recommendation via DeepSeek..."):
+            try:
+                import litellm
+                from pdm_agent.config.settings import get_settings
+                s = get_settings()
+                prompt = (
+                    f"You are a predictive maintenance expert. An anomaly detection model "
+                    f"scored this asset:\n"
+                    f"  Machine: {machine_id}\n"
+                    f"  Anomaly score: {pred.prediction.value:.3f} (0=normal, 1=failure)\n"
+                    f"  Confidence: {pred.uncertainty.confidence:.2f}\n"
+                    f"  Features flagged: {feature_names[:5]}\n"
+                    f"Provide a 2-sentence maintenance recommendation."
+                )
+                kwargs: dict = dict(
+                    model=s.litellm_model,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=s.litellm_temperature,
+                    max_tokens=200,
+                )
+                if s.litellm_api_key:
+                    kwargs["api_key"] = s.litellm_api_key
+                if s.litellm_api_base:
+                    kwargs["api_base"] = s.litellm_api_base
+                resp = litellm.completion(**kwargs)
+                recommendation = resp.choices[0].message.content or ""
+                pred = pred.model_copy(update={"recommendation": recommendation})
+            except Exception as exc:
+                st.warning(f"LLM call failed: {exc}")
+
+    # ── Render results ────────────────────────────────────────────────────
+    st.subheader("Prediction")
     if pred.abstained:
-        st.warning(f"🤚 **ABSTAINED** — {pred.abstain_reason}")
+        st.warning(f"ABSTAINED — {pred.abstain_reason}")
     else:
         score = pred.prediction.value
         color = "🔴" if score > 0.7 else "🟡" if score > 0.4 else "🟢"
@@ -297,20 +456,24 @@ def predict_page() -> None:
         cc[0].metric(f"{color} Anomaly score", f"{score:.3f}")
         cc[1].metric("Confidence", f"{pred.uncertainty.confidence:.2f}")
         cc[2].metric("Framing", pred.framing.value)
-        cc[3].metric("Level", pred.graduation.current_level)
+        cc[3].metric("Features used", len(feature_names))
 
         st.write(
             f"**Interval:** [{pred.prediction.interval.low:.3f}, "
             f"{pred.prediction.interval.high:.3f}] @ {pred.prediction.interval.confidence:.0%}"
         )
 
+        if pred.physics_findings:
+            st.subheader("Physics findings")
+            for f in pred.physics_findings:
+                st.warning(f"**{f.fault_type}** — {f.description} (severity: {f.severity})")
+
+        if pred.recommendation:
+            st.subheader("LLM Recommendation")
+            st.info(pred.recommendation)
+
     with st.expander("Full structured output (JSON)"):
         st.json(pred.model_dump(mode="json"))
-
-    st.caption(
-        "Note: no failure labels exist → framing is **anomaly_detection**, never a "
-        "failure probability. This is constraint #1 enforced by construction."
-    )
 
 
 # ══════════════════════════════════════════════════════════════════════════
