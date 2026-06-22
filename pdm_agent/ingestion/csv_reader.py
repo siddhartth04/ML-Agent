@@ -47,6 +47,25 @@ class CsvReader(BaseReader):
             dt = dt.replace(tzinfo=timezone.utc)
         return dt
 
+    # Common timestamp column name variants (checked case-insensitively)
+    _TS_ALIASES = [
+        "timestamp", "time", "datetime", "date_time", "ts",
+        "date", "recorded_at", "event_time", "time_stamp",
+    ]
+
+    def _resolve_ts_col(self, fieldnames: list[str]) -> str:
+        """Return the actual header that matches the configured or auto-detected timestamp column."""
+        if self._ts_col in fieldnames:
+            return self._ts_col
+        lower_map = {f.lower(): f for f in fieldnames}
+        for alias in self._TS_ALIASES:
+            if alias in lower_map:
+                return lower_map[alias]
+        raise KeyError(
+            f"No timestamp column found. Tried {self._ts_col!r} and aliases {self._TS_ALIASES}. "
+            f"Columns present: {fieldnames}"
+        )
+
     def read(self, source: Any) -> Iterator[CanonicalRecord]:
         path = Path(source)
         ingested_at = datetime.now(timezone.utc)
@@ -54,8 +73,9 @@ class CsvReader(BaseReader):
 
         with open(path, newline="", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
+            ts_col = self._resolve_ts_col(list(reader.fieldnames or []))
             for row in reader:
-                ts = self._parse_ts(row[self._ts_col])
+                ts = self._parse_ts(row[ts_col])
                 mid = row.get(self._mid_col, self._default_mid) or self._default_mid or "unknown"
 
                 if self._tag_col and self._tag_col in row:

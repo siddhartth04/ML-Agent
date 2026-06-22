@@ -127,6 +127,54 @@ def physics_calculator() -> None:
         pass
 
 
+# ──────────────────────────────────────────────────────────────────────────
+# CSV helper — resolves timestamp column interactively if needed
+# ──────────────────────────────────────────────────────────────────────────
+def _csv_reader_for(uploaded_file, machine_id: str, key_prefix: str = ""):
+    """
+    Returns a CsvReader with the correct timestamp_col.
+    If auto-detection would fail (no known alias in headers), renders a
+    selectbox so the user can pick the right column — then returns None to
+    signal 'wait for user selection'.
+    """
+    import csv
+    import io
+    from pdm_agent.ingestion.csv_reader import CsvReader
+
+    _TS_ALIASES = {
+        "timestamp", "time", "datetime", "date_time", "ts",
+        "date", "recorded_at", "event_time", "time_stamp",
+    }
+
+    raw = uploaded_file.getvalue().decode("utf-8-sig", errors="replace")
+    sample = io.StringIO(raw)
+    headers = next(csv.reader(sample), [])
+    headers_lower = {h.lower(): h for h in headers}
+
+    # Check if auto-detect will succeed
+    matched = next((headers_lower[a] for a in _TS_ALIASES if a in headers_lower), None)
+    if matched:
+        return CsvReader(default_machine_id=machine_id, timestamp_col=matched)
+
+    # Auto-detect will fail — ask the user
+    if not headers:
+        st.error("CSV appears empty or has no header row.")
+        return None
+
+    st.warning(
+        f"Could not auto-detect the timestamp column. "
+        f"Headers found: `{', '.join(headers)}`"
+    )
+    chosen = st.selectbox(
+        "Which column contains the timestamp?",
+        options=headers,
+        key=f"{key_prefix}_ts_col_select",
+    )
+    if not chosen:
+        return None
+    return CsvReader(default_machine_id=machine_id, timestamp_col=chosen)
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # 2. DATA PROFILER
 # ══════════════════════════════════════════════════════════════════════════
@@ -156,7 +204,12 @@ def data_profiler() -> None:
         suffix = ".csv" if uploaded.name.lower().endswith(".csv") else ".json"
         tmp_path = ROOT / f"_upload_tmp{suffix}"
         tmp_path.write_bytes(uploaded.getvalue())
-        reader = CsvReader(default_machine_id=machine_id) if suffix == ".csv" else JsonReader(default_machine_id=machine_id)
+        if suffix == ".csv":
+            reader = _csv_reader_for(uploaded, machine_id, key_prefix="profiler")
+            if reader is None:
+                return
+        else:
+            reader = JsonReader(default_machine_id=machine_id)
         records = reader.read_all(tmp_path)
 
     st.success(f"Loaded {len(records):,} records.")
@@ -266,8 +319,11 @@ def _predict_train_mode(uploaded, machine_id: str, use_llm: bool) -> None:
     tmp = ROOT / "_predict_upload.csv"
     tmp.write_bytes(uploaded.getvalue())
 
+    reader = _csv_reader_for(uploaded, machine_id, key_prefix="train")
+    if reader is None:
+        return
     with st.spinner("Reading and profiling sensors..."):
-        records = CsvReader(default_machine_id=machine_id).read_all(tmp)
+        records = reader.read_all(tmp)
     if not records:
         st.error("No records parsed. Check CSV format.")
         tmp.unlink(missing_ok=True)
@@ -416,8 +472,11 @@ def _predict_score_mode(uploaded, machine_id: str, use_llm: bool) -> None:
 
     tmp = ROOT / "_score_upload.csv"
     tmp.write_bytes(uploaded.getvalue())
+    reader = _csv_reader_for(uploaded, machine_id, key_prefix="score")
+    if reader is None:
+        return
     with st.spinner("Reading new data..."):
-        records = CsvReader(default_machine_id=machine_id).read_all(tmp)
+        records = reader.read_all(tmp)
     tmp.unlink(missing_ok=True)
     if not records:
         st.error("No records parsed. Check CSV format.")
